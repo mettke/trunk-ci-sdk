@@ -141,7 +141,7 @@ echo "==> Full source validation"
 npm run check
 
 echo
-echo "==> Published package smoke test"
+echo "==> Packaged SDK smoke test"
 WORK_DIR="$(mktemp -d /tmp/trunk-ci-sdk-validation.XXXXXX)"
 PACK_DIR="${WORK_DIR}/pack"
 CONSUMER_DIR="${WORK_DIR}/consumer"
@@ -173,14 +173,24 @@ npm install \
   --package-lock=false \
   "${TARBALL}"
 
-node --input-type=module <<'NODE'
+cat > "${CONSUMER_DIR}/smoke-test.ts" <<'EOF_SMOKE_TEST'
 import {
+  WORKFLOW_PLAN_V3_VERSION,
   canonicalWorkflowPlan,
   checkout,
+  checkoutV3,
+  extractWorkflowSchedulingGraph,
   job,
+  jobV3,
+  namedWorkflowV3,
+  parseWorkflowPlan,
   run,
+  runV3,
   workflow,
   workflowPlanDigest,
+  workflowV3,
+  type WorkflowPlanV3,
+  type WorkflowSchedulingGraphV3,
 } from 'trunk-ci-sdk';
 
 const plan = workflow({
@@ -191,15 +201,41 @@ const expectedCanonical = '{"jobs":{"test":{"steps":[{"kind":"checkout"},{"comma
 const expectedDigest = '295d807fb27dd4da8021c763e4f2aa34bc7712bc9cf9087aa7c0b4861975afc7';
 
 if (canonicalWorkflowPlan(plan) !== expectedCanonical) {
-  throw new Error('published package produced an unexpected canonical workflow plan');
+  throw new Error('packaged SDK produced an unexpected canonical V1 workflow plan');
 }
 
 if (await workflowPlanDigest(plan) !== expectedDigest) {
-  throw new Error('published package produced an unexpected workflow digest');
+  throw new Error('packaged SDK produced an unexpected V1 workflow digest');
 }
 
-console.log('Published package import and pinned contract: PASS');
-NODE
+const v3: WorkflowPlanV3 = workflowV3({
+  ci: namedWorkflowV3({
+    triggers: ['candidate'],
+    jobs: { test: jobV3({ image: 'node:24', steps: [runV3('npm test')] }) },
+  }),
+});
+const expectedV3 = '{"version":3,"workflows":{"ci":{"activation":"eager","jobs":{"test":{"image":"node:24","needs":[],"resourceClass":"standard","steps":[{"command":"npm test","kind":"run"}]}},"triggers":["candidate"]}}}';
+const expectedV3Digest = 'd0fb507927dec4526ce1748b4b85cbb2af84b31994616636c09bf894417faa0f';
+const expectedGraph = '{"version":3,"workflows":{"ci":{"triggers":["candidate"],"activation":"eager","jobs":{"test":{"needs":[],"resourceClass":"standard"}}}}}';
+
+const parsed = parseWorkflowPlan(JSON.parse(expectedV3));
+if (parsed.version !== WORKFLOW_PLAN_V3_VERSION) {
+  throw new Error('packaged parser did not recognize WorkflowPlanV3');
+}
+const graph: WorkflowSchedulingGraphV3 = extractWorkflowSchedulingGraph(parsed);
+if (canonicalWorkflowPlan(v3) !== expectedV3 || canonicalWorkflowPlan(parsed) !== expectedV3 ||
+    await workflowPlanDigest(v3) !== expectedV3Digest || JSON.stringify(graph) !== expectedGraph ||
+    checkoutV3({ workingDirectory: 'src' }).workingDirectory !== 'src') {
+  throw new Error('packaged SDK produced an unexpected V3 contract value');
+}
+
+console.log('Packaged SDK import and pinned V1/V3 contracts: PASS');
+EOF_SMOKE_TEST
+
+"${REPO_DIR}/node_modules/.bin/tsc" --noEmit --strict --exactOptionalPropertyTypes \
+  --module NodeNext --target ES2022 --lib ES2022,DOM smoke-test.ts
+echo "Packaged SDK public declarations: PASS"
+node smoke-test.ts
 
 cd "${REPO_DIR}"
 

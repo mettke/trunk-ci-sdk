@@ -6,6 +6,57 @@ This repository is the authoring/composition side of Trunk CI. Repository code p
 
 > **Pre-release:** the package is currently version `0.0.0`, and the npm package name `trunk-ci-sdk` is provisional. Do not treat the current package name or distribution path as a stable compatibility promise yet.
 
+## WorkflowPlanV3
+
+V3 describes named workflows and jobs in a provider-neutral plan. Compose the complete `{ version: 3, workflows }` document explicitly:
+
+```ts
+import { checkoutV3, jobV3, namedWorkflowV3, runV3, workflowV3 } from 'trunk-ci-sdk';
+
+export default workflowV3({
+  Verify: namedWorkflowV3({
+    triggers: ['candidate', 'landed'],
+    activation: 'ready',
+    jobs: {
+      build: jobV3({
+        image: 'node:24',
+        env: { CI: 'true' },
+        steps: [checkoutV3(), runV3('npm ci && npm run build')],
+      }),
+      tests: jobV3({
+        image: 'node:24',
+        needs: ['build'],
+        workingDirectory: '/workspace',
+        steps: [checkoutV3(), runV3('npm ci && npm test', {
+          env: { CI: '1' },
+        })],
+      }),
+    },
+  }),
+});
+```
+
+The V3 helpers validate and return frozen plain data. The same `WorkflowPlanV3` shape can be authored as a typed object or decoded from JSON and passed to `parseWorkflowPlan`. These exports are available from the built SDK package. Native V3 integration and trusted SDK consumption are separate Trunk work.
+
+### Lifecycle and dependencies
+
+- Each workflow has a nonempty `triggers` array of unique `candidate`, `landed`, or `cleanup` entries. With a `candidate` trigger, `activation` defaults to `eager` (including Draft Changes). `ready` waits for both a Ready Change and its Candidate. A workflow without `candidate` omits `activation`.
+- Every workflow contains at least one job. Workflow and job names trim surrounding whitespace and must be unique within their map. A name must be nonempty, well-formed Unicode without NUL, and at most 120 UTF-16 code units.
+- `needs` lists unique prerequisite job names in the same workflow and defaults to `[]`. The parser rejects unresolved names and dependency cycles. A dependency represents an ordering and success requirement. Each job has its own workspace.
+- `resourceClass` defaults to `standard`. The identifier starts with a lowercase ASCII letter and can include lowercase ASCII letters, digits, and single hyphens between segments. Trunk owns the resource catalog, eligibility, scheduling, authorization, and execution.
+
+### Job and step settings
+
+- Each job specifies one Docker `image` reference and a nonempty array of sequential `steps`. The image is a nonblank string without whitespace. A job's steps share its container and workspace.
+- `checkoutV3()` adds explicit checkout of the immutable source assigned by Trunk. A job may run before checkout or omit checkout entirely. `runV3(command)` adds a run step with a nonblank shell command.
+- `jobV3`, `checkoutV3` and `runV3` accept `env` and `workingDirectory`. For each step, its environment entries override job entries with the same name, including overrides to an empty string. Other job entries are inherited. A step working directory overrides the job working directory for that step. Paths and commands retain their authored values. Environment names are nonempty and contain neither `=` nor NUL, and values are strings. All execution strings must be well-formed Unicode without NUL.
+
+### Canonical data and scheduling graph
+
+`canonicalWorkflowPlan(plan)` and `workflowPlanDigest(plan)` apply V3 defaults, drop empty environment maps and sort trigger and dependency arrays. Canonical JSON sorts object keys lexicographically and preserves step order. Unknown fields, malformed values and unsupported versions raise `WorkflowValidationError`.
+
+`extractWorkflowSchedulingGraph(plan)` validates the complete V3 plan and returns a frozen projection with the version, named workflows, triggers, Candidate activation, named jobs, dependencies and resource classes. Changes to valid image, step, directory or environment settings leave the graph unchanged. Trunk can compare this projection with an admitted static graph during later execution integration.
+
 ## Quick start: WorkflowPlanV1
 
 A repository's workflow entry is the fixed `trunk-ci.ts` path. WorkflowPlanV1 remains the compatibility form for one candidate workflow and must default-export the workflow plan:
@@ -155,23 +206,23 @@ The SDK helps repository authors construct and inspect a valid plan, but SDK suc
 Important consequences:
 
 - **Revision-owned definition:** the workflow definition travels with immutable repository source instead of being selected from a mutable branch after dispatch.
-- **Provider-neutral plan:** Trunk may use a managed execution provider behind this contract, but provider pipeline, queue, webhook, image, executor, credential, routing, and deployment-provider identifiers are not part of the workflow syntax.
+- **Provider-neutral plan:** Trunk may use a managed execution provider behind this contract, but provider pipeline, queue, webhook, executor, credential, routing, and deployment-provider identifiers are not part of the workflow syntax. V3 jobs specify a Docker image.
 - **Trusted SDK runtime:** the resolver supplies the `trunk-ci-sdk` runtime for the exact bare module specifier instead of trusting a repository-selected implementation.
 - **Strict/fail-closed shape validation:** unknown fields, unknown triggers/step kinds, missing required fields, malformed workflow/job/step objects, empty workflow/job/step collections, and empty run commands are rejected.
-- **Execution also fails closed:** a syntactically valid run step cannot execute before checkout in the same job, and a non-zero command exit fails that workflow execution.
+- **Legacy execution also fails closed:** the V1/V2 executor requires checkout before a run step, and a non-zero command exit fails that workflow execution.
 - **Exact source checkout:** `checkout` refers to the already-authorized immutable source, never an author-selected ref. Candidate authority is the exact candidate SHA; post-land source authority is the exact landed SHA.
-- **Canonicalization is deterministic:** object keys are serialized lexicographically; workflow/job map insertion order therefore does not change the canonical representation or digest. Array order remains semantic, so step order does matter.
+- **Canonicalization is deterministic:** object keys are serialized lexicographically. Step order is preserved, and V3 sorts its unordered trigger and dependency arrays.
 - **Digest is correlation/audit identity, not lifecycle authority:** `workflowPlanDigest()` identifies the canonical plan. Trunk's authorization remains bound to exact repository revision, lifecycle state, checks, and trusted integration state.
 - **Repository TypeScript is untrusted input:** repository code runs in the workflow sandbox; the control plane consumes only the resulting bounded data plan and re-validates it rather than trusting repository-side code or SDK validation.
 - **No ambient destructive authority:** repository syntax does not grant privileged secrets or make arbitrary workflow output, branch names, queue/image/executor IDs, or provider metadata authoritative for destructive operations.
 
 ## Validation and failure behavior
 
-Public helpers validate authored values before returning frozen plan fragments. `parseWorkflowPlan()` is the public strict parser for unknown V1 or V2 workflow-plan data.
+Public helpers validate authored values before returning frozen plan fragments. `parseWorkflowPlan()` is the public strict parser for unknown V1, V2 or V3 workflow-plan data.
 
 Validation throws `WorkflowValidationError`. The current SDK exposes no separate machine-readable validation error-code field; callers that need to distinguish SDK validation failure can use the error class rather than parsing message text.
 
-Common job/step shape rules include:
+V1 and V2 share these job and step shape rules:
 
 - a job object has exactly `steps` and must contain at least one step;
 - sparse/missing step array entries are rejected;
@@ -198,7 +249,7 @@ V2 additionally requires:
 - workflow names and V2 job names to satisfy the transport-safe identity rules described above;
 - no duplicate workflow or V2 job identity after normalization.
 
-Those are data-shape rules, not the complete execution contract. In particular, `parseWorkflowPlan()` accepts a plan containing a `run` step before `checkout`; the executor rejects that ordering when it attempts to execute the job. Keeping this distinction explicit avoids treating parser acceptance as proof that a plan can run successfully.
+The V1/V2 parser accepts a `run` step before `checkout`. The legacy executor rejects that ordering when it attempts to execute the job. See [WorkflowPlanV3](#workflowplanv3) for the V3 data and checkout rules.
 
 Constructors and parsers return frozen objects/arrays. This prevents accidental mutation of an already-built parsed plan in ordinary authoring code; callers should still regard Trunk's independently parsed/canonicalized copy as authoritative. A typed V2 object literal is ordinary author-owned data until it crosses the parser/trust boundary.
 
@@ -211,6 +262,10 @@ Everything exported from `src/index.ts` is part of the current pre-release publi
 #### `WORKFLOW_PLAN_VERSION`
 
 The V1 plan-version constant, literal `1`, retained for compatibility. `WorkflowPlanV1.version` is typed to this value. V2 uses the literal discriminant `version: 2` in its public type so repository-authored V2 does not require a new runtime export from Trunk's trusted resolver SDK shim.
+
+#### `WORKFLOW_PLAN_V3_VERSION`
+
+The V3 plan-version constant, literal `3`.
 
 #### `WorkflowValidationError`
 
@@ -242,7 +297,7 @@ There is intentionally no V2 top-level runtime builder today. Author the V2 top-
 
 #### `parseWorkflowPlan(input: unknown): WorkflowPlan`
 
-Strictly validates unknown V1 or V2 input and returns a normalized, frozen `WorkflowPlanV1 | WorkflowPlanV2`. Use this when the input did not originate entirely from typed authoring code or when you want to validate decoded/serialized plan data.
+Strictly validates unknown V1, V2 or V3 input and returns a normalized, frozen `WorkflowPlan`. Use the returned plan's `version` to narrow the result in TypeScript.
 
 The parser requires exact object keys rather than silently ignoring additions. That is intentional: a producer and consumer must not disagree about the meaning of fields that one side ignores.
 
@@ -250,9 +305,9 @@ This package-side parser is author tooling, not Trunk's trust boundary. Trunk in
 
 #### `canonicalWorkflowPlan(input: unknown): string`
 
-Validates the input with `parseWorkflowPlan()` and returns deterministic compact JSON. Object keys are sorted lexicographically at every level; array order is preserved.
+Validates the input with `parseWorkflowPlan()` and returns deterministic compact JSON. Object keys are sorted lexicographically at every level. Steps keep their declared order. V3 trigger and dependency arrays are normalized during parsing.
 
-The function can therefore compare semantic V1 or V2 plan data independent of object/map insertion order. Invalid input throws `WorkflowValidationError` before canonical output is produced.
+The function compares plan data independently of object/map insertion order. Invalid input throws `WorkflowValidationError` before canonical output is produced.
 
 #### `workflowPlanDigest(input: unknown): Promise<string>`
 
@@ -345,10 +400,10 @@ The provider-neutral V2 lifecycle-workflow data contract.
 #### `WorkflowPlan`
 
 ```ts
-type WorkflowPlan = WorkflowPlanV1 | WorkflowPlanV2;
+type WorkflowPlan = WorkflowPlanV1 | WorkflowPlanV2 | WorkflowPlanV3;
 ```
 
-The public versioned workflow-plan union accepted by package-side parsing/canonicalization/digest and independently re-parsed by Trunk.
+The public versioned workflow-plan union accepted by package-side parsing, canonicalization and digest generation.
 
 ## Canonicalization examples
 
@@ -383,14 +438,14 @@ That distinction is useful when debugging digest mismatches: reordering object p
 
 ## Intentional current limits
 
-The small surface is intentional. Both plan versions currently reuse named jobs containing only exact-source `checkout` and command `run` steps. V2 adds lifecycle workflow identity and trigger semantics, not a general pipeline language.
+All three plan versions use named jobs containing exact-source `checkout` and command `run` steps. V2 adds named lifecycle workflows. V3 adds multiple lifecycle triggers, same-workflow job dependencies, job images and execution settings.
 
 The public workflow language currently does **not** include:
 
-- execution-provider pipeline, queue, image, executor, hosted-agent, webhook, credential, or routing identifiers;
+- execution-provider pipeline, queue, executor, hosted-agent, webhook, credential, or routing identifiers;
 - deployment-provider identifiers;
 - ambient privileged secret declarations;
-- workflow DAG edges, matrices, conditions, fan-in/fan-out, or cross-workflow dependencies;
+- matrices, conditions, or cross-workflow dependencies;
 - repository-authored selection of which candidate workflows are required;
 - arbitrary workflow outputs as destructive-resource authority;
 - SDK-owned lifecycle-run/attempt state, durable land-fact materialization, retry authority, or provider-result reconciliation.
@@ -423,4 +478,4 @@ The repository merge-gate path is:
 ./validate.sh
 ```
 
-The package has no runtime dependencies today. Keep additions provider-neutral and preserve V1 compatibility unless a separately reviewed public contract change says otherwise.
+The merge gate also builds and packs the SDK, installs the tarball in an isolated consumer, typechecks the public declarations, checks runtime imports and pinned V1/V3 fixtures, and verifies source identity and cleanup. The package has no runtime dependencies today.
