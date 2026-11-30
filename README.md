@@ -6,6 +6,8 @@ This repository is the authoring/composition side of Trunk CI. Repository code p
 
 > **Pre-release:** the package is currently version `0.0.0`, and the npm package name `trunk-ci-sdk` is provisional. Do not treat the current package name or distribution path as a stable compatibility promise yet.
 
+Bun consumers that install the SDK directly from a GitHub commit can import `trunk-ci-sdk/source` to load the checked-in TypeScript without an install-time build. The built npm package continues to provide JavaScript and declarations through `trunk-ci-sdk`.
+
 ## WorkflowPlanV3
 
 V3 describes named workflows and jobs in a provider-neutral plan. Compose the complete `{ version: 3, workflows }` document explicitly:

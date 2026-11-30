@@ -26,7 +26,9 @@ test('prepack builds a self-contained npm tarball', () => {
   const paths = new Set(archive.files.map(({ path: filePath }) => filePath));
   assert.equal(paths.has('dist/index.js'), true, 'package is missing dist/index.js');
   assert.equal(paths.has('dist/index.d.ts'), true, 'package is missing dist/index.d.ts');
-  assert.equal(paths.has('src/index.ts'), true, 'package is missing src/index.ts');
+  const sourceEntry = fileURLToPath(import.meta.resolve('trunk-ci-sdk/source'));
+  assert.equal(sourceEntry, path.join(repositoryRoot, 'src/index.ts'));
+  assert.equal(paths.has('src/index.ts'), true, 'package is missing the source entry');
   assert.equal(paths.has('src/workflow.ts'), true, 'package is missing src/workflow.ts');
 
   for (const mapPath of [...paths].filter((filePath) => filePath.startsWith('dist/') && filePath.endsWith('.map'))) {
